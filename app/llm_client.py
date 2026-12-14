@@ -87,6 +87,8 @@ _PRICING_PER_TOKEN: dict[str, tuple[float, float]] = {
     "gpt-4o": (2.50 / 1_000_000, 10.00 / 1_000_000),
     "claude-3-5-haiku-latest": (0.80 / 1_000_000, 4.00 / 1_000_000),
     "claude-3-5-sonnet-latest": (3.00 / 1_000_000, 15.00 / 1_000_000),
+    # Gemini API standard paid tier (ai.google.dev/gemini-api/docs/pricing, checked 2026-12-14)
+    "gemini-3.1-flash-lite": (0.25 / 1_000_000, 1.50 / 1_000_000),
     "gemini-2.5-flash": (0.30 / 1_000_000, 2.50 / 1_000_000),
     "gemini-2.5-flash-lite": (0.10 / 1_000_000, 0.40 / 1_000_000),
     "gemini-2.5-pro": (1.25 / 1_000_000, 10.00 / 1_000_000),
@@ -161,6 +163,11 @@ class BaseLLMClient:
         raise NotImplementedError
 
 
+def _issue_codes(issues: Any) -> list[str]:
+    """verify_repair issue lists hold issue objects (contract) or bare codes; return codes."""
+    return [i.get("code", "?") if isinstance(i, dict) else str(i) for i in (issues or [])]
+
+
 class DeterministicLLMClient(BaseLLMClient):
     """Offline deterministic agent policy when no external API key is configured."""
 
@@ -213,6 +220,30 @@ class DeterministicLLMClient(BaseLLMClient):
                 provider="deterministic",
                 model="deterministic-local",
             )
+
+        if stage == "next_action":
+            # Observe the verification result and pick the next action: propose a supplement
+            # (repair_mesh call -> becomes a new HITL approval request) or finish with a report.
+            verify_res = context.get("verify_result") or {}
+            suggestion = verify_res.get("supplement_suggestion") or []
+            if context.get("can_supplement") and suggestion and any(t["name"] == "repair_mesh" for t in tools):
+                content = (
+                    f"검증 판정이 {str(verify_res.get('verdict', '')).upper()}이고 잔여 결함"
+                    f"({', '.join(_issue_codes(verify_res.get('remaining_issues'))) or '없음'})이 남아 있어 "
+                    f"보완 연산({', '.join(suggestion)})을 제안합니다. 실행 전 사용자 승인이 필요합니다."
+                )
+                tokens_out = max(35, len(content) // 2)
+                return LLMCallResult(
+                    content=content,
+                    tool_name="repair_mesh",
+                    tool_args={"file_id": context.get("repaired_id", ""), "operations": list(suggestion)},
+                    tokens_in=tokens_in,
+                    tokens_out=tokens_out,
+                    cost_usd=_estimate_cost("deterministic-local", tokens_in, tokens_out),
+                    provider="deterministic",
+                    model="deterministic-local",
+                )
+            # otherwise fall through to the final report below
 
         if stage == "verify_decision":
             original_id = context["original_id"]
@@ -329,7 +360,7 @@ class OpenAILLMClient(BaseLLMClient):
             ],
             "temperature": 0.1,
         }
-        if stage in ("plan", "verify_decision"):
+        if stage in TOOL_STAGES and openai_tools:
             payload["tools"] = openai_tools
             payload["tool_choice"] = "auto"
 
@@ -418,7 +449,7 @@ class AnthropicLLMClient(BaseLLMClient):
             "system": SYSTEM_PROMPT,
             "messages": [{"role": "user", "content": user_prompt}],
         }
-        if stage in ("plan", "verify_decision"):
+        if stage in TOOL_STAGES and tools:
             payload["tools"] = tools
 
         tokens_in = tokens_out = 0
@@ -480,6 +511,10 @@ class AnthropicLLMClient(BaseLLMClient):
             )
 
 
+# Stages whose LLM call may return a tool call (others are text-only).
+TOOL_STAGES = ("plan", "verify_decision", "next_action")
+
+
 def _build_stage_prompt(stage: str, context: dict[str, Any]) -> str:
     if stage == "plan":
         return (
@@ -491,6 +526,20 @@ def _build_stage_prompt(stage: str, context: dict[str, Any]) -> str:
             "inspect_mesh 진단 결과를 분석해 한국어로 복구 순서와 예상 부작용을 요약해 주세요. "
             "repair_mesh는 호출하지 말고 사용자 승인을 요청하세요.\n"
             f"진단 결과 JSON:\n{json.dumps(context.get('inspect_result', {}), ensure_ascii=False)}"
+        )
+    if stage == "next_action":
+        if context.get("can_supplement"):
+            choice = (
+                "잔여 결함을 해소할 보완 연산이 필요하다고 판단되면 repair_mesh 도구로 operations를 제안하세요"
+                f"(남은 보완 기회 {context.get('supplement_rounds_left', 0)}회, 호출해도 즉시 실행되지 않고 사용자 승인을 다시 받습니다). "
+                "복구가 충분하거나 보완으로 해결할 수 없다고 판단되면 도구를 호출하지 말고 최종 리포트만 작성하세요."
+            )
+        else:
+            choice = "더 이상 보완 복구를 제안할 수 없으니 도구를 호출하지 말고 최종 리포트만 작성하세요."
+        return (
+            "복구본을 원본과 비교한 verify_repair 결과를 관찰하고 다음 행동을 결정하세요. "
+            f"{choice} 최종 리포트는 간결한 한국어로, 해소·잔존·신규 결함과 원본 보존 여부를 포함하세요.\n"
+            f"검증 결과 JSON:\n{json.dumps(context.get('verify_result', {}), ensure_ascii=False)}"
         )
     if stage == "verify_decision":
         return (

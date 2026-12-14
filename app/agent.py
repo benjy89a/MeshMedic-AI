@@ -2,7 +2,10 @@
 
 Workflow (PRD Section 5):
   1. plan -> 2. inspect -> 3. propose -> 4. await_approval (PAUSE, never auto-approve)
-  -> [User clicks approve] -> 5. repair -> 6. verify -> (optional 1x supplement -> await_approval) -> 7. finish
+  -> [User clicks approve] -> 5. repair -> 6. verify
+  -> LLM observes the verification and picks the next action:
+       finish (final report)  |  propose supplement via repair_mesh -> await_approval (max 1x)
+  -> 7. finish
 """
 
 from __future__ import annotations
@@ -23,6 +26,22 @@ from app.schemas import make_error
 from app.trace import TraceLogger, compute_args_digest
 
 logger = logging.getLogger("meshmedic.agent")
+
+# Offered to the LLM only in the post-verification decision step. Same contract name and input
+# shape as repair_mesh, but the server NEVER executes it from here: a call is a proposal that
+# becomes a new HITL approval request (meshmedic-safety S2).
+SUPPLEMENT_PROPOSAL_TOOL: dict[str, Any] = next(
+    {
+        **t,
+        "description": (
+            "검증 후 잔여 결함을 해소할 보완 복구 연산을 제안할 때 사용. "
+            "호출해도 즉시 실행되지 않으며, 사용자에게 새 승인을 요청한다. "
+            "복구가 충분하면 호출하지 말고 최종 보고만 작성한다."
+        ),
+    }
+    for t in LLM_TOOLS
+    if t["name"] == "repair_mesh"
+)
 
 OPERATION_METADATA: dict[str, dict[str, str]] = {
     "remove_degenerate_faces": {
@@ -201,13 +220,22 @@ class AgentOrchestrator:
         stage: str,
         context: dict[str, Any],
         active_start: float,
+        llm_stage: Optional[str] = None,
+        tools: Optional[list[dict[str, Any]]] = None,
     ) -> Optional[Any]:
-        """Run a single LLM call with pre- and post-cap enforcement (S3-b, S3-c, S3-d)."""
+        """Run a single LLM call with pre- and post-cap enforcement (S3-b, S3-c, S3-d).
+
+        `stage` is the trace stage (contract enum); `llm_stage` selects the prompt when it differs.
+        """
         if not self._check_caps_before_llm(run, stage, active_start):
             return None
 
         t0 = time.perf_counter()
-        llm_res = client.step(stage=stage, context=context, tools=LLM_TOOLS)
+        llm_res = client.step(
+            stage=llm_stage or stage,
+            context=context,
+            tools=LLM_TOOLS if tools is None else tools,
+        )
         dur_ms = int((time.perf_counter() - t0) * 1000)
 
         run.iteration += 1
@@ -391,10 +419,40 @@ class AgentOrchestrator:
             )
             return result, False
 
-    def _build_repair_plan(self, inspect_result: dict[str, Any], llm_summary: str) -> dict[str, Any]:
+    def _resolve_supplement_proposal(
+        self,
+        decision: Any,
+        can_supplement: bool,
+    ) -> tuple[list[str], Optional[str]]:
+        """Turn the LLM's next-action choice into whitelisted supplement ops.
+
+        Returns (ops, note). Empty ops means finish; `note` says why a proposal was not used.
+        The LLM proposes; the server decides what is allowed (S2, S3-f). A malformed proposal
+        never fails the run: the repair already succeeded, so the run finishes instead.
+        """
+        if decision.tool_name != "repair_mesh":
+            return [], None
+        if not can_supplement:
+            return [], "보완 제안이 허용되지 않는 상태(상한 도달 또는 잔여 결함 없음)라 제안을 반영하지 않았습니다"
+        args = decision.tool_args if isinstance(decision.tool_args, dict) else {}
+        raw_ops = args.get("operations")
+        if not isinstance(raw_ops, list):
+            return [], "LLM 보완 제안의 operations 형식이 올바르지 않아 반영하지 않았습니다"
+        requested = {op for op in raw_ops if isinstance(op, str)}
+        ops = [op for op in config.STANDARD_OPERATION_ORDER if op in requested]
+        if not ops:
+            return [], "LLM 보완 제안에 허용된 연산이 없어 반영하지 않았습니다"
+        return ops, None
+
+    def _build_repair_plan(
+        self,
+        inspect_result: dict[str, Any],
+        llm_summary: str,
+        recommended_override: Optional[list[str]] = None,
+    ) -> dict[str, Any]:
         issues = inspect_result.get("issues", [])
-        recommended_ops: list[str] = []
-        for iss in issues:
+        recommended_ops: list[str] = list(recommended_override or [])
+        for iss in ([] if recommended_override else issues):
             op = iss.get("suggested_operation")
             if op and op not in recommended_ops:
                 recommended_ops.append(op)
@@ -700,28 +758,54 @@ class AgentOrchestrator:
 
             run.verify_result = verify_res
 
-            # Check whether a 1-time supplement proposal should be offered (S2-f, S3-f)
-            supp_ops = verify_res.get("supplement_suggestion") or []
-            if (
-                verify_res.get("verdict") != "pass"
-                and len(supp_ops) > 0
-                and run.supplement_rounds < config.MAX_SUPPLEMENT_ROUNDS
-            ):
+            # Stage 6 -> 7: the LLM observes the verification result and chooses the next action.
+            #   - no tool call            -> finish (its answer is the final report)
+            #   - repair_mesh(operations) -> supplement PROPOSAL, never executed: converted into a new
+            #                                HITL approval request (S2). The server still enforces the
+            #                                supplement cap (S3-f) and the operation whitelist.
+            can_supplement = (
+                run.supplement_rounds < config.MAX_SUPPLEMENT_ROUNDS
+                and verify_res.get("verdict") != "pass"
+                and bool(verify_res.get("remaining_issues") or verify_res.get("supplement_suggestion"))
+            )
+            decision = self._invoke_llm(
+                run,
+                client,
+                stage="verify",
+                llm_stage="next_action",
+                context={
+                    "original_id": run.file_id,
+                    "repaired_id": run.repaired_file_id,
+                    "verify_result": verify_res,
+                    "can_supplement": can_supplement,
+                    "supplement_rounds_left": config.MAX_SUPPLEMENT_ROUNDS - run.supplement_rounds,
+                },
+                active_start=active_start,
+                tools=[SUPPLEMENT_PROPOSAL_TOOL] if can_supplement else [],
+            )
+            if decision is None:
+                run.active_elapsed_s += time.perf_counter() - active_start
+                return run, None
+
+            proposed_ops, ignored_note = self._resolve_supplement_proposal(decision, can_supplement)
+            if proposed_ops:
                 run.supplement_rounds += 1
                 # Next round repairs the latest repaired copy (preserving original_id untouched)
                 run.active_file_id = run.repaired_file_id
-                run.pending_approval_ops = list(supp_ops)
+                run.pending_approval_ops = list(proposed_ops)
                 run.repair_plan = self._build_repair_plan(
                     {"issues": verify_res.get("remaining_issues", [])},
-                    (
+                    decision.content
+                    or (
                         f"1차 복구 후 잔여 결함이 남아 보완 복구(최대 {config.MAX_SUPPLEMENT_ROUNDS}회)를 제안합니다. "
                         "보완 연산을 적용하려면 새 승인이 필요합니다."
                     ),
+                    recommended_override=proposed_ops,
                 )
                 run.status = "awaiting_approval"
                 run.final_message = (
                     f"복구 검증 결과: {verify_res['verdict'].upper()}. "
-                    f"잔여 결함 해소를 위한 보완 연산({', '.join(supp_ops)})이 제안되었습니다. "
+                    f"에이전트가 잔여 결함 해소를 위해 보완 연산({', '.join(proposed_ops)})을 제안했습니다. "
                     "진행하려면 체크 후 다시 승인하거나, 현재 복구본을 그대로 다운로드할 수 있습니다."
                 )
                 run.trace_logger.emit(
@@ -731,30 +815,25 @@ class AgentOrchestrator:
                     iteration=run.iteration,
                     cost_usd_total=run.cost_usd_total,
                     status="awaiting_approval",
-                    message=f"보완 제안({run.supplement_rounds}/{config.MAX_SUPPLEMENT_ROUNDS}): {', '.join(supp_ops)}",
+                    message=(
+                        f"LLM 판단: 보완 제안({run.supplement_rounds}/{config.MAX_SUPPLEMENT_ROUNDS}) "
+                        f"{', '.join(proposed_ops)} → 실행하지 않고 사용자 승인 요청으로 전환"
+                    ),
                 )
                 run.active_elapsed_s += time.perf_counter() - active_start
                 return run, None
 
-            # Stage 7: Final summary LLM call (respects S3 caps) and completion
-            final_llm = self._invoke_llm(
-                run,
-                client,
-                stage="finish",
-                context={
-                    "original_id": run.file_id,
-                    "repaired_id": run.repaired_file_id,
-                    "verify_result": verify_res,
-                },
-                active_start=active_start,
-            )
-            if final_llm is None:
-                run.active_elapsed_s += time.perf_counter() - active_start
-                return run, None
-
+            # Stage 7: LLM chose to finish; its answer is the final report.
             run.status = "completed"
             run.pending_approval_ops = []
-            run.final_message = final_llm.content or f"복구 및 사후 검증이 완료되었습니다 (판정: {verify_res['verdict']})."
+            default_report = f"복구 및 사후 검증이 완료되었습니다 (판정: {verify_res['verdict']})."
+            if ignored_note:
+                # The LLM's text argued for a supplement that the server did not accept; don't show it as the report.
+                run.final_message = f"{default_report} {ignored_note}."
+                completed_msg = f"서버 판단: {ignored_note} → 완료"
+            else:
+                run.final_message = decision.content or default_report
+                completed_msg = f"LLM 판단: 완료 — {run.final_message}"
             run.trace_logger.emit(
                 stage="finish",
                 event="completed",
@@ -762,7 +841,7 @@ class AgentOrchestrator:
                 iteration=run.iteration,
                 cost_usd_total=run.cost_usd_total,
                 status="completed",
-                message=run.final_message,
+                message=completed_msg,
             )
             run.active_elapsed_s += time.perf_counter() - active_start
             return run, None
