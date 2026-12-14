@@ -21,6 +21,8 @@ mesh = trimesh.load(path, file_type="obj", process=False, force="mesh")
 - `force="mesh"`로 여러 오브젝트(`o`/`g`)를 하나로 합친다. 합쳐진 사실은 `issues`가 아니라 로그에 남긴다.
 - 로드 전에 파일 크기를 먼저 확인한다(T-MAX_FILE_BYTES 초과 → `FILE_TOO_LARGE`, 파싱하지 않음).
 - 로드 예외, 또는 버텍스·면이 0개면 각각 `PARSE_ERROR`, `EMPTY_MESH`로 반환한다. 예외를 HTTP 500으로 흘리지 않는다.
+- **로드 직후 수치 유한성을 확인한다.** 버텍스 좌표와 그로부터 파생되는 값(bounds의 extents·center)이 모두 유한하지 않으면 `PARSE_ERROR`(retryable=false)로 반환한다. 파생값까지 보는 이유: 좌표 자체는 유한해도(예: ±1e308) 빼거나 더하는 순간 inf가 되어, 이후 측정이 예외로 터지거나 JSON 직렬화가 실패한다(2026-12-14 S3-g FAIL의 원인).
+- **복구 결과도 같은 기준을 지킨다.** 연산 뒤 좌표에 NaN·inf가 생기면(예: 크기가 0에 가까운 메시에 `normalize_scale`) 복구본을 저장하지 않고 `OPERATION_FAILED`(retryable=false)를 반환한다. 유한하지 않은 파일은 DCC 툴과 엔진에서 열리지 않으므로 "복구본"이 아니다.
 
 ## M. 측정 규칙
 

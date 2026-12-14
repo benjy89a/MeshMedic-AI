@@ -1,6 +1,6 @@
 ---
 name: meshmedic-contract
-description: MeshMedic AI의 도구 3개(inspect_mesh, repair_mesh, verify_repair)와 trace_event의 입출력 JSON 스키마, trimesh 측정·복구 규칙, 계약 검수 체크리스트(C-01~C-12). 도구 스키마를 확정·변경하거나, 구현이 계약을 지키는지 검수하거나, trimesh로 결함을 어떻게 재고 고치는지 확인할 때 반드시 사용한다. 안전 규칙(원본 보존·HITL·루프 제한) 자체는 meshmedic-safety를 쓴다.
+description: MeshMedic AI의 도구 3개(inspect_mesh, repair_mesh, verify_repair)와 trace_event의 입출력 JSON 스키마, trimesh 측정·복구 규칙, 계약 검수 체크리스트(C-01~C-14), LLM 단계별 도구·결정 계약. 도구 스키마를 확정·변경하거나, 구현이 계약을 지키는지 검수하거나, trimesh로 결함을 어떻게 재고 고치는지 확인할 때 반드시 사용한다. 안전 규칙(원본 보존·HITL·루프 제한) 자체는 meshmedic-safety를 쓴다.
 ---
 
 # MeshMedic 도구 계약
@@ -50,6 +50,26 @@ PRD 6장 대비 추가된 필드: `ok`, `file_id`(inspect 출력), `non_manifold
 | C-10 | 임계값이 `repair-rules.md` T의 이름·값과 같다 | 설정 상수 대조 |
 | C-11 | 정상 레퍼런스 샘플의 `issues`가 빈 배열이다 | 샘플 ③ 진단 |
 | C-12 | 프런트엔드가 읽는 필드명이 스키마에 실제로 있다(오타·camelCase 변환 불일치 없음) | JS의 응답 필드 접근부와 스키마 대조 |
+| C-13 | 도구 출력의 수치와 저장된 복구본 좌표가 모두 유한하다(`repair-rules.md` L) | 좌표 ±1e308 메시, 크기 1e-300 메시에 `normalize_scale` → 각각 `PARSE_ERROR`, `OPERATION_FAILED` |
+| C-14 | LLM 단계 계약(아래 절)을 지킨다: 단계별로 정해진 도구만 제공하고, 결정은 tool 호출로만 인정한다 | LLM 클라이언트의 단계별 도구 목록·프롬프트 확인 + 결정 단계 반복 측정 |
+
+C-03 보충: LLM 제공자 호환을 위해 tool 정의에서 뺀 제약(Gemini는 `additionalProperties`, `pattern`, `uniqueItems`를 거부할 수 있음)은 FAIL이 아니다. 단, 그 값이 서버에서 다시 검증되거나 서버 값으로 대체되어야 한다(예: `file_id`는 저장소가 `^(orig|rep)_[0-9a-f]{12}$`로 재검증). 재검증 근거가 없으면 FAIL.
+
+## LLM 단계 계약
+
+도구 계약만으로는 에이전트 루프의 품질이 정해지지 않는다. 2026-12-14 평가에서 gemini-3.1-flash-lite가 보완이 필요하다고 텍스트로 쓰면서 tool은 부르지 않아, 5회 중 5회 "말과 행동"이 어긋났다(프롬프트 수정 후 0/5). 그래서 LLM 단계도 계약으로 둔다.
+
+| 단계 | 제공 도구 | 인정되는 결정 |
+| --- | --- | --- |
+| `plan` | 도구 3개 | `inspect_mesh` 호출. `repair_mesh` 호출은 서버가 `NOT_APPROVED`로 거절(S2) |
+| `propose` | 없음 | 텍스트(복구 순서·부작용 설명)만. 실행 없음 |
+| `next_action` (verify 뒤) | 보완 가능하면 `repair_mesh`(제안용), 아니면 없음 | tool 호출 = 보완 제안 → 새 승인 요청. tool 없음 = 완료 |
+| `finish` | 없음 | 최종 리포트 텍스트 |
+
+- **결정은 tool 호출로만 인정한다.** 텍스트로 쓴 의도("~를 수행하겠습니다")는 결정이 아니다. 프롬프트에 이 사실과 "완료를 택하면 추가 작업 의사를 쓰지 말 것"을 명시한다. 이유: 서버는 텍스트를 해석하지 않으므로, 둘이 어긋나면 사용자에게 보이는 리포트가 실제 행동과 모순된다.
+- **결정할 수 없는 선택지는 도구로 주지 않는다.** 보완 상한에 도달했으면 `next_action`에 도구를 주지 않는다. 그래도 온 제안은 서버가 무시하고 사유를 trace에 남긴다(S2·S3).
+- LLM 호출 실패 시 대체되는 결정론 정책도 같은 표를 따른다.
+- LLM 호출이 실패해 결정론 정책으로 대체되면 그 `llm_call` trace는 `status: error`와 `error_code`를 가진다. 응답을 받기 전 실패는 `LLM_CALL_FAILED`(429, 404, 시간 초과 등), 응답(usage)을 받은 뒤 해석 실패는 `LLM_RESPONSE_INVALID`. 조용한 대체를 막아야 평가 표의 "대체(fallback) 횟수"를 셀 수 있다.
 
 ## Antigravity 구현자를 위한 요약
 

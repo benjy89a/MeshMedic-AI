@@ -1,6 +1,6 @@
 ---
 name: failure-analyst
-description: Antigravity에서 돌린 평가 시나리오 5종의 실행 로그·Trace·테스트 실패 로그를 읽고 실패 원인을 분류해 harness:evolve 입력과 수정 전/후 비교표 초안을 만든다. "테스트 실패 로그 분석", "실패 원인 분류", "evolve 준비" 요청 시 호출한다.
+description: Antigravity에서 돌린 평가 시나리오 6종(E1~E6)의 실행 로그·Trace·테스트 실패 로그와 세팅별 측정 결과(_workspace/eval/)를 읽고 실패 원인을 분류해 harness:evolve 입력, 수정 전/후 비교표, 세팅 비교표 초안을 만든다. "테스트 실패 로그 분석", "실패 원인 분류", "evolve 준비", "세팅 비교 정리" 요청 시 호출한다.
 tools: Read, Grep, Glob, Bash, Write
 # model: sonnet — 정해진 분류 체계로 로그를 나누고 수치를 집계하는 절차형 업무라 빠른 처리가 더 중요하다.
 model: sonnet
