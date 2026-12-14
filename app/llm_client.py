@@ -89,6 +89,7 @@ _PRICING_PER_TOKEN: dict[str, tuple[float, float]] = {
     "claude-3-5-sonnet-latest": (3.00 / 1_000_000, 15.00 / 1_000_000),
     # Gemini API standard paid tier (ai.google.dev/gemini-api/docs/pricing, checked 2026-12-14)
     "gemini-3.1-flash-lite": (0.25 / 1_000_000, 1.50 / 1_000_000),
+    "gemini-3.5-flash": (1.50 / 1_000_000, 9.00 / 1_000_000),
     "gemini-2.5-flash": (0.30 / 1_000_000, 2.50 / 1_000_000),
     "gemini-2.5-flash-lite": (0.10 / 1_000_000, 0.40 / 1_000_000),
     "gemini-2.5-pro": (1.25 / 1_000_000, 10.00 / 1_000_000),
@@ -530,9 +531,11 @@ def _build_stage_prompt(stage: str, context: dict[str, Any]) -> str:
     if stage == "next_action":
         if context.get("can_supplement"):
             choice = (
-                "잔여 결함을 해소할 보완 연산이 필요하다고 판단되면 repair_mesh 도구로 operations를 제안하세요"
+                "잔여 결함을 해소할 보완 연산이 필요하다고 판단되면 반드시 repair_mesh 도구를 호출해 operations를 제안하세요"
                 f"(남은 보완 기회 {context.get('supplement_rounds_left', 0)}회, 호출해도 즉시 실행되지 않고 사용자 승인을 다시 받습니다). "
-                "복구가 충분하거나 보완으로 해결할 수 없다고 판단되면 도구를 호출하지 말고 최종 리포트만 작성하세요."
+                "텍스트로 보완 의사를 쓰는 것만으로는 제안이 되지 않으며, 도구를 호출하지 않으면 이 실행은 완료로 처리됩니다. "
+                "복구가 충분하거나 보완으로 해결할 수 없다고 판단되면 도구를 호출하지 말고 최종 리포트만 작성하되, "
+                "리포트에 추가 복구를 하겠다는 문장은 쓰지 마세요."
             )
         else:
             choice = "더 이상 보완 복구를 제안할 수 없으니 도구를 호출하지 말고 최종 리포트만 작성하세요."

@@ -26,6 +26,8 @@ with sync_playwright() as p:
     browser = p.chromium.launch(channel="msedge", headless=True)
     page = browser.new_page(viewport={"width": 1440, "height": 900}, device_scale_factor=1)
     page.goto(BASE, wait_until="networkidle", timeout=120_000)
+    # Sticky header/aside would repeat mid-image in full-page captures; unstick them for screenshots only.
+    page.add_style_tag(content="header { position: static !important; }")
     page.screenshot(path=str(OUT / "01_home.png"))
 
     # Sample 1: diagnosis -> HITL approval pause
