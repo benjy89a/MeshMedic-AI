@@ -45,6 +45,35 @@ def test_s3g_overflowing_bounds_inspect_tool_returns_contract_error():
     assert body["error"]["retryable"] is False
 
 
+def test_concurrent_approvals_on_same_run_execute_once():
+    """Handlers run in a threadpool: a double-click must not run two repairs for one run (S2)."""
+    import threading
+
+    sample = client.post("/api/samples/inverted_dup").json()
+    run = client.post("/api/runs", json={"file_id": sample["file_id"]}).json()["run"]
+    barrier = threading.Barrier(2)
+    results: list[dict] = []
+
+    def approve() -> None:
+        barrier.wait()
+        results.append(
+            client.post(f"/api/runs/{run['run_id']}/approve", json={"operations": ["merge_vertices"]}).json()
+        )
+
+    threads = [threading.Thread(target=approve) for _ in range(2)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+
+    ok = [r for r in results if r.get("ok")]
+    rejected = [r for r in results if not r.get("ok")]
+    assert len(ok) == 1 and len(rejected) == 1
+    assert rejected[0]["error"]["code"] == "NOT_APPROVED"
+    events = read_trace_file(run["run_id"])
+    assert sum(1 for e in events if e["event"] == "tool_call" and e.get("tool") == "repair_mesh") == 1
+
+
 def test_repair_never_writes_non_finite_coordinates():
     """normalize_scale on a denormal-sized mesh would scale to inf: must fail, not save a corrupt copy."""
     from app.storage import REPAIRED_DIR

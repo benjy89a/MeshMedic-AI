@@ -9,6 +9,7 @@ from fastapi import FastAPI, File, Request, UploadFile
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.concurrency import run_in_threadpool
 
 from app.agent import orchestrator
 from app.approval import ApprovalError, approval_store
@@ -90,9 +91,9 @@ async def load_sample(sample_key: str) -> JSONResponse:
             status_code=404,
             content=make_error("FILE_NOT_FOUND", f"존재하지 않는 샘플입니다: {sample_key}", retryable=False),
         )
-    data, spec = generate_sample_bytes(sample_key)
+    data, spec = await run_in_threadpool(generate_sample_bytes, sample_key)
     try:
-        rec = file_store.save_original(data, spec.filename)
+        rec = await run_in_threadpool(file_store.save_original, data, spec.filename)
     except StorageError as exc:
         return JSONResponse(
             status_code=400,
@@ -128,7 +129,7 @@ async def upload_obj(file: UploadFile = File(...)) -> JSONResponse:
             ),
         )
     try:
-        rec = file_store.save_original(data, file.filename or "uploaded.obj")
+        rec = await run_in_threadpool(file_store.save_original, data, file.filename or "uploaded.obj")
     except StorageError as exc:
         return JSONResponse(
             status_code=400,
@@ -180,7 +181,7 @@ async def create_run(request: Request) -> JSONResponse:
 
     rec = file_store.get_record(file_id)
     filename = rec.filename if rec else f"{file_id}.obj"
-    run = orchestrator.start_run(file_id=file_id, filename=filename)
+    run = await run_in_threadpool(orchestrator.start_run, file_id=file_id, filename=filename)
     return JSONResponse(status_code=200, content={"ok": True, "run": run.to_public_dict()})
 
 
@@ -209,7 +210,7 @@ async def approve_run(run_id: str, request: Request) -> JSONResponse:
             content=make_error("APPROVAL_MISMATCH", "승인할 복구 연산을 1개 이상 선택해야 합니다.", retryable=False),
         )
 
-    run, err = orchestrator.approve_and_resume(run_id=run_id, operations=operations)
+    run, err = await run_in_threadpool(orchestrator.approve_and_resume, run_id=run_id, operations=operations)
     if err is not None:
         return JSONResponse(status_code=400, content=err)
     assert run is not None
@@ -257,7 +258,7 @@ async def tool_inspect_mesh(request: Request) -> JSONResponse:
         return JSONResponse(status_code=400, content=make_error("PARSE_ERROR", "유효한 JSON 본문이 필요합니다.", retryable=False))
 
     file_id = body.get("file_id", "")
-    result = inspect_mesh(file_id=str(file_id))
+    result = await run_in_threadpool(inspect_mesh, file_id=str(file_id))
     return JSONResponse(status_code=200 if result.get("ok") else 400, content=result)
 
 
@@ -272,7 +273,7 @@ async def tool_repair_mesh(request: Request) -> JSONResponse:
     operations = body.get("operations", [])
     approval_id: Optional[str] = body.get("approval_id")
     # Note: body.get("approved") is intentionally ignored by repair_mesh (S2-a)
-    result = repair_mesh(file_id=file_id, operations=operations, approval_id=approval_id)
+    result = await run_in_threadpool(repair_mesh, file_id=file_id, operations=operations, approval_id=approval_id)
     return JSONResponse(status_code=200 if result.get("ok") else 400, content=result)
 
 
@@ -285,7 +286,7 @@ async def tool_verify_repair(request: Request) -> JSONResponse:
 
     original_id = str(body.get("original_id", ""))
     repaired_id = str(body.get("repaired_id", ""))
-    result = verify_repair(original_id=original_id, repaired_id=repaired_id)
+    result = await run_in_threadpool(verify_repair, original_id=original_id, repaired_id=repaired_id)
     return JSONResponse(status_code=200 if result.get("ok") else 400, content=result)
 
 

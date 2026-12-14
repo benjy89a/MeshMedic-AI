@@ -123,6 +123,9 @@ class AgentOrchestrator:
     def __init__(self) -> None:
         self._lock = threading.RLock()
         self._runs: dict[str, RunState] = {}
+        # Runs whose approval is being processed. API handlers run in a threadpool, so two clicks
+        # on the same run could otherwise both pass the awaiting_approval check (S2).
+        self._approving: set[str] = set()
 
     def get_run(self, run_id: str) -> Optional[RunState]:
         with self._lock:
@@ -585,6 +588,28 @@ class AgentOrchestrator:
             )
 
     def approve_and_resume(
+        self,
+        run_id: str,
+        operations: list[str],
+        *,
+        llm_client: Optional[BaseLLMClient] = None,
+    ) -> tuple[Optional[RunState], Optional[dict[str, Any]]]:
+        """Serialize approvals per run, then delegate to the approval pipeline."""
+        with self._lock:
+            if run_id in self._approving:
+                return self._runs.get(run_id), make_error(
+                    "NOT_APPROVED",
+                    "이 실행은 이미 승인 처리 중입니다.",
+                    retryable=False,
+                )
+            self._approving.add(run_id)
+        try:
+            return self._approve_and_resume(run_id, operations, llm_client=llm_client)
+        finally:
+            with self._lock:
+                self._approving.discard(run_id)
+
+    def _approve_and_resume(
         self,
         run_id: str,
         operations: list[str],
