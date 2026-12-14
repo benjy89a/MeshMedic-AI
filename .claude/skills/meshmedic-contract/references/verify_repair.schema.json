@@ -1,0 +1,89 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "meshmedic/verify_repair.schema.json",
+  "title": "verify_repair",
+  "description": "복구 전/후 메시 지표를 비교해 복구 성공 여부를 검증할 때 사용. 읽기 전용. 내부적으로 두 파일에 inspect_mesh와 같은 측정을 하고 결과를 비교한다.",
+  "schema_version": "1.0.0",
+  "input": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["original_id", "repaired_id"],
+    "properties": {
+      "original_id": { "$ref": "common.schema.json#/$defs/file_id" },
+      "repaired_id": { "$ref": "common.schema.json#/$defs/file_id" }
+    }
+  },
+  "output": {
+    "oneOf": [
+      {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["ok", "verdict", "fixed_issues", "remaining_issues", "new_issues", "diff_summary", "original_intact"],
+        "properties": {
+          "ok": { "const": true },
+          "verdict": {
+            "type": "string",
+            "enum": ["pass", "partial", "fail"],
+            "description": "pass: 승인된 연산이 겨냥한 결함이 모두 해소되고 new_issues가 비어 있음. partial: 일부 해소. fail: 해소된 결함 없음 또는 error 등급 new_issue 발생."
+          },
+          "fixed_issues": { "type": "array", "items": { "$ref": "common.schema.json#/$defs/issue_code" } },
+          "remaining_issues": { "type": "array", "items": { "$ref": "common.schema.json#/$defs/issue" } },
+          "new_issues": {
+            "type": "array",
+            "items": { "$ref": "common.schema.json#/$defs/issue" },
+            "description": "원본에 없던 결함이 복구본에 생긴 경우(부작용). PRD의 '예상 부작용' 검증용."
+          },
+          "diff_summary": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["vertices", "faces", "duplicate_vertices", "inverted_normals", "is_watertight", "extents"],
+            "properties": {
+              "vertices": { "$ref": "#/$defs/int_diff" },
+              "faces": { "$ref": "#/$defs/int_diff" },
+              "duplicate_vertices": { "$ref": "#/$defs/int_diff" },
+              "inverted_normals": { "$ref": "#/$defs/int_diff" },
+              "boundary_edges": { "$ref": "#/$defs/int_diff" },
+              "is_watertight": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["before", "after"],
+                "properties": { "before": { "type": "boolean" }, "after": { "type": "boolean" } }
+              },
+              "extents": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["before", "after"],
+                "properties": {
+                  "before": { "$ref": "common.schema.json#/$defs/vec3" },
+                  "after": { "$ref": "common.schema.json#/$defs/vec3" }
+                }
+              }
+            }
+          },
+          "original_intact": {
+            "type": "boolean",
+            "description": "원본 파일 sha256이 업로드 시점 값과 같은가. false면 S1 위반."
+          },
+          "supplement_suggestion": {
+            "type": "array",
+            "items": { "$ref": "common.schema.json#/$defs/operation" },
+            "description": "remaining_issues 해소를 위한 보완 연산 제안. 실행되지 않으며 새 HITL 승인이 필요하다. 한 실행에서 최대 1회만 채운다(S3)."
+          }
+        }
+      },
+      { "$ref": "common.schema.json#/$defs/error" }
+    ]
+  },
+  "$defs": {
+    "int_diff": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["before", "after", "delta"],
+      "properties": {
+        "before": { "type": "integer" },
+        "after": { "type": "integer" },
+        "delta": { "type": "integer", "description": "after - before" }
+      }
+    }
+  }
+}

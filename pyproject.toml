@@ -1,0 +1,24 @@
+[project]
+name = "meshmedic-ai"
+version = "0.1.0"
+description = "3D Mesh Geometry Auto-Diagnosis & Repair Agent (MeshMedic AI)"
+requires-python = ">=3.11"
+dependencies = [
+    "fastapi>=0.115.0",
+    "uvicorn[standard]>=0.32.0",
+    "pydantic>=2.9.0",
+    "python-multipart>=0.0.12",
+    "trimesh>=4.5.0",
+    "numpy>=1.26.4",
+    "scipy>=1.14.0",
+    "networkx>=3.3",
+    "httpx>=0.27.0",
+    "python-dotenv>=1.0.1",
+    "jsonschema>=4.23.0",
+    "referencing>=0.35.1",
+    "pytest>=8.3.0",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]

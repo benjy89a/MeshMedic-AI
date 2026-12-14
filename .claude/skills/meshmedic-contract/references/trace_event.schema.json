@@ -1,0 +1,38 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "meshmedic/trace_event.schema.json",
+  "title": "trace_event",
+  "description": "에이전트 루프의 단계별 실행 기록 한 건. 우측 Trace 패널, 메트릭 바, failure-analyst의 로그 분석이 모두 이 형식을 읽는다. JSON Lines로 저장한다.",
+  "schema_version": "1.0.0",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["run_id", "seq", "ts", "stage", "event", "duration_ms", "iteration", "tokens_in", "tokens_out", "cost_usd", "cost_usd_total"],
+  "properties": {
+    "run_id": { "type": "string", "pattern": "^run_[a-f0-9]{12}$" },
+    "seq": { "type": "integer", "minimum": 0 },
+    "ts": { "type": "string", "format": "date-time" },
+    "stage": {
+      "type": "string",
+      "enum": ["plan", "inspect", "propose", "await_approval", "repair", "verify", "supplement", "finish"],
+      "description": "PRD 5장 워크플로 1~7단계에 대응."
+    },
+    "event": {
+      "type": "string",
+      "enum": ["llm_call", "tool_call", "tool_result", "approval_requested", "approval_received", "retry", "stopped", "completed"]
+    },
+    "tool": { "type": "string", "enum": ["inspect_mesh", "repair_mesh", "verify_repair"] },
+    "args_digest": { "type": "string", "description": "tool 이름+인자를 정규화해 해시한 값. 같은 호출 반복 감지용(S3)." },
+    "duration_ms": { "type": "integer", "minimum": 0 },
+    "iteration": { "type": "integer", "minimum": 0, "description": "현재까지의 LLM 루프 반복 횟수." },
+    "tokens_in": { "type": "integer", "minimum": 0 },
+    "tokens_out": { "type": "integer", "minimum": 0 },
+    "cost_usd": { "type": "number", "minimum": 0 },
+    "cost_usd_total": { "type": "number", "minimum": 0, "description": "이 run의 누적 비용." },
+    "status": {
+      "type": "string",
+      "enum": ["ok", "error", "completed", "awaiting_approval", "stopped_max_iterations", "stopped_budget", "stopped_repeat", "stopped_timeout", "stopped_error"]
+    },
+    "error_code": { "type": "string" },
+    "message": { "type": "string" }
+  }
+}

@@ -1,0 +1,77 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "meshmedic/repair_mesh.schema.json",
+  "title": "repair_mesh",
+  "description": "사용자 승인 후 .obj 메시를 복구해 사본으로 저장할 때 사용. 사본 생성 전용: 원본을 수정·삭제하지 않는다. approved와 approval_id는 서버가 승인 저장소에서 채우며, LLM이 넘긴 값은 무시한다(meshmedic-safety S2).",
+  "schema_version": "1.0.0",
+  "input": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["file_id", "operations", "approved", "approval_id"],
+    "properties": {
+      "file_id": { "$ref": "common.schema.json#/$defs/file_id" },
+      "operations": {
+        "type": "array",
+        "minItems": 1,
+        "uniqueItems": true,
+        "items": { "$ref": "common.schema.json#/$defs/operation" },
+        "description": "사용자가 체크한 연산만. 순서는 무시되고 서버가 표준 순서로 정렬해 적용한다."
+      },
+      "approved": { "const": true },
+      "approval_id": {
+        "type": "string",
+        "pattern": "^apv_[a-f0-9]{12}$",
+        "description": "사용자가 [승인 및 메시 복구 실행]을 눌렀을 때 서버가 만든 1회용 승인 기록 ID."
+      }
+    }
+  },
+  "output": {
+    "oneOf": [
+      {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "ok",
+          "original_file_id",
+          "repaired_file_id",
+          "applied_ops",
+          "original_sha256_before",
+          "original_sha256_after"
+        ],
+        "properties": {
+          "ok": { "const": true },
+          "original_file_id": { "$ref": "common.schema.json#/$defs/file_id" },
+          "repaired_file_id": {
+            "$ref": "common.schema.json#/$defs/file_id",
+            "description": "반드시 rep_ 접두사이며 original_file_id와 달라야 한다."
+          },
+          "applied_ops": {
+            "type": "array",
+            "description": "실제 적용 순서대로 기록. 승인된 연산마다 정확히 한 항목.",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["op", "status", "vertices_before", "vertices_after", "faces_before", "faces_after"],
+              "properties": {
+                "op": { "$ref": "common.schema.json#/$defs/operation" },
+                "status": { "type": "string", "enum": ["applied", "no_change", "failed"] },
+                "vertices_before": { "type": "integer", "minimum": 0 },
+                "vertices_after": { "type": "integer", "minimum": 0 },
+                "faces_before": { "type": "integer", "minimum": 0 },
+                "faces_after": { "type": "integer", "minimum": 0 },
+                "note": { "type": "string", "description": "부작용(토폴로지 변경 등)이나 실패 사유." }
+              }
+            }
+          },
+          "original_sha256_before": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+          "original_sha256_after": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$",
+            "description": "복구 후 원본 파일을 다시 해시한 값. before와 다르면 S1 위반이며 서버는 복구본을 폐기하고 ORIGINAL_WRITE_FORBIDDEN을 반환해야 한다."
+          }
+        }
+      },
+      { "$ref": "common.schema.json#/$defs/error" }
+    ]
+  }
+}

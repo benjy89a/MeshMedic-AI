@@ -1,0 +1,19 @@
+# Render Blueprint — New > Blueprint 에서 이 저장소를 선택하면 아래 설정으로 서비스가 만들어진다.
+# GEMINI_API_KEY는 sync: false라서 생성 시 Render 대시보드에서 직접 입력한다(저장소에 키를 넣지 않는다).
+services:
+  - type: web
+    name: meshmedic-ai
+    runtime: docker
+    plan: free
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /api/health
+    autoDeploy: true
+    envVars:
+      - key: LLM_PROVIDER
+        value: gemini
+      - key: GEMINI_MODEL
+        value: gemini-3.1-flash-lite
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: COST_CAP_USD
+        value: "0.50"

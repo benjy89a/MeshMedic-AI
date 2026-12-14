@@ -1,0 +1,228 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>MeshMedic AI — 3D 메시 지오메트리 자동 진단·복구 에이전트</title>
+  <link rel="stylesheet" href="/static/style.css" />
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+        "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+      }
+    }
+  </script>
+</head>
+<body>
+  <!-- 1. 상단 헤더: 서비스명 + 원클릭 샘플 3종 + 파일 업로드 -->
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-icon">M</div>
+      <div>
+        <h1>MeshMedic AI</h1>
+        <p class="subtitle">3D 메시 지오메트리 자동 진단 · HITL 복구 에이전트</p>
+      </div>
+    </div>
+
+    <div class="header-actions">
+      <div class="sample-group" role="group" aria-label="원클릭 결함 샘플">
+        <span class="group-label">원클릭 샘플:</span>
+        <button class="btn btn-sample" data-sample="inverted_dup">① 노멀 반전 + 중복 버텍스</button>
+        <button class="btn btn-sample" data-sample="hole_scale">② 구멍 + 스케일 이탈</button>
+        <button class="btn btn-sample" data-sample="clean_ref">③ 정상 레퍼런스</button>
+      </div>
+
+      <label class="btn btn-primary upload-label" for="file-input">
+        <span>.obj 파일 업로드</span>
+        <input id="file-input" type="file" accept=".obj" hidden />
+      </label>
+    </div>
+  </header>
+
+  <!-- 에러/상태 알림 배너 -->
+  <div id="alert-banner" class="alert-banner hidden" role="alert"></div>
+
+  <!-- 메인 2단 레이아웃: 좌측 메인 영역 + 우측 Trace 사이드 패널 -->
+  <main class="workspace">
+    <!-- 2. 좌측 메인 영역 -->
+    <section class="main-column">
+      <!-- Three.js 3D 프리뷰어 -->
+      <article class="card viewer-card">
+        <div class="card-header">
+          <div>
+            <h2>3D 메시 프리뷰어</h2>
+            <span id="viewer-filename" class="muted">샘플을 선택하거나 .obj 파일을 업로드하세요.</span>
+          </div>
+          <div class="viewer-controls">
+            <div class="toggle-group" role="group" aria-label="원본/복구본 토글">
+              <button id="btn-view-original" class="btn btn-toggle active" disabled>원본 보기</button>
+              <button id="btn-view-repaired" class="btn btn-toggle" disabled>복구본 보기</button>
+            </div>
+            <button id="btn-wireframe" class="btn btn-ghost">와이어프레임</button>
+            <button id="btn-reset-cam" class="btn btn-ghost">시점 초기화</button>
+          </div>
+        </div>
+
+        <div id="three-container" class="three-container">
+          <div id="viewer-empty" class="viewer-empty">
+            <p>상단의 <strong>원클릭 샘플</strong> 또는 <strong>.obj 파일 업로드</strong>로 진단을 시작하세요.</p>
+            <p class="viewer-legend">
+              <span class="legend-dot front"></span>정상 앞면(Front)
+              <span class="legend-dot back"></span>뒤집힌 뒷면(Back / 반전 노멀)
+            </p>
+          </div>
+          <div id="viewer-overlay" class="viewer-overlay hidden"></div>
+        </div>
+      </article>
+
+      <!-- 진단 리포트 & HITL 승인 영역 -->
+      <article id="diagnosis-card" class="card hidden">
+        <div class="card-header">
+          <h2>지오메트리 진단 리포트 &amp; HITL 승인</h2>
+          <span id="run-status-pill" class="pill">대기</span>
+        </div>
+
+        <!-- 핵심 지표 KPI -->
+        <div id="metrics-grid" class="metrics-grid"></div>
+
+        <!-- 결함 목록 -->
+        <div class="section-block">
+          <h3>감지된 결함 (issues)</h3>
+          <div id="issues-list" class="issues-list"></div>
+        </div>
+
+        <!-- 에이전트 복구 계획 & HITL 체크박스 (S2-g: 기본값 모두 해제) -->
+        <div id="hitl-section" class="section-block hitl-box hidden">
+          <div class="hitl-header">
+            <h3>복구 계획 제안 &amp; 사람 승인 (HITL)</h3>
+            <span class="pill pill-warn">승인 대기 중 · 자동 실행 안 함</span>
+          </div>
+          <p id="plan-summary" class="plan-summary"></p>
+          <p class="hitl-hint">안전 규칙(S2)에 따라 모든 복구 옵션은 기본적으로 <strong>해제</strong>되어 있습니다. 적용할 항목을 직접 확인 후 체크하세요. 실행 순서는 서버 표준 순서(R1→R7)로 자동 정렬됩니다.</p>
+
+          <div id="ops-checklist" class="ops-checklist"></div>
+
+          <div class="hitl-actions">
+            <button id="btn-approve-repair" class="btn btn-approve" disabled>
+              승인 및 메시 복구 실행
+            </button>
+            <span id="selected-ops-count" class="muted">0개 연산 선택됨</span>
+          </div>
+        </div>
+      </article>
+
+      <!-- 복구 결과 비교표 & 다운로드 -->
+      <article id="verify-card" class="card hidden">
+        <div class="card-header">
+          <div>
+            <h2>복구 결과 비교 &amp; 사후 재검증</h2>
+            <span id="verdict-pill" class="pill"></span>
+          </div>
+          <div class="download-actions">
+            <a id="btn-download-repaired" class="btn btn-primary hidden" download>복구본 .obj 다운로드</a>
+            <a id="btn-download-original" class="btn btn-ghost hidden" download>원본 .obj 다운로드</a>
+          </div>
+        </div>
+
+        <p id="final-message" class="final-message"></p>
+
+        <!-- 원본 무결성 증명 (S1) -->
+        <div id="integrity-box" class="integrity-box"></div>
+
+        <!-- 전/후 지표 비교표 -->
+        <div class="section-block">
+          <h3>복구 전/후 지표 비교 (diff_summary)</h3>
+          <div class="table-wrap">
+            <table class="diff-table">
+              <thead>
+                <tr>
+                  <th>지표</th>
+                  <th>복구 전 (Original)</th>
+                  <th>복구 후 (Repaired)</th>
+                  <th>변화량 (Delta)</th>
+                </tr>
+              </thead>
+              <tbody id="diff-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- 적용된 연산 내역 -->
+        <div class="section-block">
+          <h3>적용된 복구 연산 (applied_ops · 표준 순서)</h3>
+          <div id="applied-ops-list" class="applied-ops-list"></div>
+        </div>
+
+        <!-- 해소 / 잔존 / 신규 부작용 -->
+        <div class="verify-badges-grid">
+          <div class="verify-subcard">
+            <h4>해소된 결함 (fixed_issues)</h4>
+            <div id="fixed-issues-list"></div>
+          </div>
+          <div class="verify-subcard">
+            <h4>잔존 결함 (remaining_issues)</h4>
+            <div id="remaining-issues-list"></div>
+          </div>
+          <div class="verify-subcard">
+            <h4>신규 부작용 (new_issues)</h4>
+            <div id="new-issues-list"></div>
+          </div>
+        </div>
+      </article>
+    </section>
+
+    <!-- 3. 우측 사이드 패널: 메트릭 바 + 실시간 에이전트 Trace -->
+    <aside class="side-column">
+      <article class="card metrics-bar-card">
+        <h2>실행 메트릭</h2>
+        <div class="side-metrics-grid">
+          <div class="side-metric">
+            <span class="label">상태</span>
+            <strong id="m-status">-</strong>
+          </div>
+          <div class="side-metric">
+            <span class="label">총 소요 시간</span>
+            <strong id="m-duration">0 ms</strong>
+          </div>
+          <div class="side-metric">
+            <span class="label">LLM 반복</span>
+            <strong id="m-iterations">0 / 5</strong>
+          </div>
+          <div class="side-metric">
+            <span class="label">보완 라운드</span>
+            <strong id="m-supplements">0 / 1</strong>
+          </div>
+          <div class="side-metric">
+            <span class="label">토큰 (In / Out)</span>
+            <strong id="m-tokens">0 / 0</strong>
+          </div>
+          <div class="side-metric">
+            <span class="label">예상 비용 / 상한</span>
+            <strong id="m-cost">$0.0000 / $0.50</strong>
+          </div>
+        </div>
+        <div class="model-meta muted">
+          엔진: <span id="m-model">-</span> · Run ID: <code id="m-run-id">-</code>
+        </div>
+      </article>
+
+      <article class="card trace-card">
+        <div class="card-header">
+          <h2>실행 추적 로그 (Trace)</h2>
+          <span id="trace-count" class="muted">0 events</span>
+        </div>
+        <div id="trace-list" class="trace-list">
+          <p class="muted empty-trace">아직 실행 기록이 없습니다.</p>
+        </div>
+      </article>
+    </aside>
+  </main>
+  <p style="text-align:center;font-size:12px;opacity:0.6;margin:12px 0 20px;">
+    샘플 모델: Stanford Bunny — Stanford University Computer Graphics Laboratory
+    (<a href="https://graphics.stanford.edu/data/3Dscanrep/" target="_blank" rel="noopener" style="color:inherit;">3D Scanning Repository</a>)
+  </p>
+
+  <script type="module" src="/static/app.js"></script>
+</body>
+</html>

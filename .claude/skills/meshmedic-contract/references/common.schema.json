@@ -1,0 +1,107 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "meshmedic/common.schema.json",
+  "title": "MeshMedic 공통 정의",
+  "description": "세 도구가 공유하는 타입. schema_version은 계약을 바꿀 때 contract-architect가 올린다.",
+  "schema_version": "1.0.0",
+  "$defs": {
+    "file_id": {
+      "type": "string",
+      "description": "서버가 업로드·복구 시 발급하는 불투명 ID. 파일 경로나 파일명이 아니다. 복구본은 반드시 원본과 다른 ID를 받는다.",
+      "pattern": "^(orig|rep)_[a-f0-9]{12}$"
+    },
+    "vec3": {
+      "type": "array",
+      "items": { "type": "number" },
+      "minItems": 3,
+      "maxItems": 3
+    },
+    "bounds": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["min", "max", "extents", "center"],
+      "properties": {
+        "min": { "$ref": "#/$defs/vec3" },
+        "max": { "$ref": "#/$defs/vec3" },
+        "extents": { "$ref": "#/$defs/vec3", "description": "max - min" },
+        "center": { "$ref": "#/$defs/vec3", "description": "(min + max) / 2" }
+      }
+    },
+    "issue_code": {
+      "type": "string",
+      "enum": [
+        "INVERTED_NORMALS",
+        "DUPLICATE_VERTICES",
+        "NON_WATERTIGHT",
+        "NON_MANIFOLD_EDGES",
+        "DEGENERATE_FACES",
+        "DUPLICATE_FACES",
+        "SCALE_OUT_OF_RANGE",
+        "ORIGIN_OFFSET"
+      ]
+    },
+    "operation": {
+      "type": "string",
+      "description": "repair_mesh가 받을 수 있는 연산. 적용 순서는 repair-rules.md의 표준 순서를 따른다.",
+      "enum": [
+        "remove_degenerate_faces",
+        "merge_vertices",
+        "remove_duplicate_faces",
+        "fill_holes",
+        "fix_normals",
+        "center_origin",
+        "normalize_scale"
+      ]
+    },
+    "issue": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["code", "severity", "count", "message"],
+      "properties": {
+        "code": { "$ref": "#/$defs/issue_code" },
+        "severity": { "type": "string", "enum": ["info", "warning", "error"] },
+        "count": { "type": "integer", "minimum": 0, "description": "결함 개수. 스케일·원점처럼 개수가 없는 결함은 1." },
+        "message": { "type": "string", "description": "사람이 읽는 한 줄 설명(한국어)." },
+        "suggested_operation": { "$ref": "#/$defs/operation" }
+      }
+    },
+    "error": {
+      "type": "object",
+      "description": "모든 도구의 실패 응답. 예외를 그대로 500으로 던지지 않고 이 형태로 반환한다.",
+      "additionalProperties": false,
+      "required": ["ok", "error"],
+      "properties": {
+        "ok": { "const": false },
+        "error": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["code", "message", "retryable"],
+          "properties": {
+            "code": {
+              "type": "string",
+              "enum": [
+                "FILE_NOT_FOUND",
+                "FILE_TOO_LARGE",
+                "PARSE_ERROR",
+                "EMPTY_MESH",
+                "NOT_APPROVED",
+                "APPROVAL_MISMATCH",
+                "UNKNOWN_OPERATION",
+                "ORIGINAL_WRITE_FORBIDDEN",
+                "OPERATION_FAILED",
+                "LIMIT_EXCEEDED",
+                "INTERNAL_ERROR"
+              ]
+            },
+            "message": { "type": "string" },
+            "retryable": {
+              "type": "boolean",
+              "description": "같은 입력으로 다시 시도하면 결과가 바뀔 수 있는가. PARSE_ERROR, FILE_TOO_LARGE, NOT_APPROVED 등 결정적 오류는 false."
+            },
+            "detail": { "type": "object" }
+          }
+        }
+      }
+    }
+  }
+}
